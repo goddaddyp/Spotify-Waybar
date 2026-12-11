@@ -1,0 +1,73 @@
+* {
+  font-family: "Inter", "Noto Sans", sans-serif;
+  font-size: 13px;
+}
+
+window#waybar {
+  background-color: transparent;
+}
+
+#image-album-art {
+  background-color: rgba(24, 24, 27, 0.94);
+  border: 1px solid rgba(29, 185, 84, 0.55);
+  border-radius: 14px;
+  padding: 4px;
+  margin: 4px 6px 4px 0;
+}
+
+#custom-spotify {
+  background-color: rgba(24, 24, 27, 0.94);
+  color: #f4f4f5;
+  border: 1px solid rgba(29, 185, 84, 0.55);
+  border-radius: 14px;
+  padding: 4px 14px;
+  margin: 4px 6px 4px 0;
+  min-width: 150px;
+}
+
+#custom-spotify.playing {
+  color: #f4f4f5;
+}
+
+#custom-spotify.paused {
+  color: #a1a1aa;
+}
+
+#custom-spotify.stopped {
+  color: #71717a;
+}
+
+#custom-prev,
+#custom-play-pause,
+#custom-next,
+#custom-search {
+  background-color: #27272a;
+  color: #f4f4f5;
+  border: 1px solid #3f3f46;
+  border-radius: 10px;
+  padding: 6px 12px;
+  margin: 6px 3px;
+  font-weight: 600;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+#custom-prev:hover,
+#custom-play-pause:hover,
+#custom-next:hover {
+  background-color: #3f3f46;
+  border-color: #1db954;
+  color: #1db954;
+}
+
+#custom-search {
+  background-color: rgba(29, 185, 84, 0.18);
+  border-color: rgba(29, 185, 84, 0.65);
+  color: #1db954;
+  margin-left: 6px;
+}
+
+#custom-search:hover {
+  background-color: #1db954;
+  border-color: #1db954;
+  color: #18181b;
+}

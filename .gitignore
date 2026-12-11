@@ -1,0 +1,21 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Credentials, tokens, and personal data
+auth.json
+.env
+*.env
+*.token
+secrets.*
+client_secret*
+playlists.json
+position.json
+
+# Runtime / editor files
+*.pid
+*.jpg
+*.png
+.vscode/
+.DS_Store

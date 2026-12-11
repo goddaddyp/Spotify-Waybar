@@ -1,0 +1,196 @@
+window {
+  background-color: transparent;
+}
+
+.card {
+  background-color: #1f2428;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.mini-pill {
+  background-color: rgba(24, 24, 27, 0.92);
+  border-radius: 999px;
+  border: 1px solid rgba(29, 185, 84, 0.55);
+  padding: 6px 14px 6px 8px;
+}
+
+.mini-title {
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mini-status {
+  color: #1db954;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.art-overlay {
+  background: linear-gradient(
+    to bottom,
+    rgba(18, 22, 26, 0.45) 0%,
+    rgba(18, 22, 26, 0.35) 45%,
+    rgba(18, 22, 26, 0.82) 100%
+  );
+  padding: 12px 14px 10px 14px;
+}
+
+.meta-top {
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.artist-label {
+  color: rgba(255, 255, 255, 0.90);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.title-label {
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.time-label {
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+scale.seek-bar {
+  padding: 0;
+  margin: 0;
+  min-height: 6px;
+}
+
+scale.seek-bar trough {
+  background-color: rgba(255, 255, 255, 0.16);
+  min-height: 4px;
+  border-radius: 0;
+}
+
+scale.seek-bar highlight {
+  background-color: #eab308;
+  min-height: 4px;
+  border-radius: 0;
+}
+
+scale.seek-bar slider {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  min-width: 8px;
+  min-height: 8px;
+  margin: -2px 0;
+  border-radius: 999px;
+}
+
+scale.seek-bar:hover slider {
+  background-color: #ffffff;
+  min-width: 10px;
+  min-height: 10px;
+  margin: -3px 0;
+}
+
+.controls-bar {
+  background-color: #2c3136;
+  padding: 6px 12px;
+  border-radius: 0 0 16px 16px;
+}
+
+.controls-bar-search-open {
+  background-color: #2c3136;
+  padding: 6px 12px;
+  border-radius: 0;
+}
+
+.ctrl-btn {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 15px;
+  padding: 4px 10px;
+  border-radius: 8px;
+}
+
+.ctrl-btn:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.ctrl-btn-play {
+  font-size: 17px;
+  padding: 4px 12px;
+}
+
+.ctrl-btn-dim {
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 13px;
+  padding: 4px 7px;
+}
+
+.ctrl-btn-active {
+  color: #1db954;
+  font-size: 13px;
+  padding: 4px 7px;
+}
+
+.search-box,
+.playlist-box {
+  background-color: #202428;
+  padding: 8px 12px 10px 12px;
+  border-radius: 0 0 16px 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.search-entry {
+  background-color: #2e343b;
+  color: #ffffff;
+  border: 1px solid rgba(29, 185, 84, 0.65);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  caret-color: #1db954;
+}
+
+.playlist-btn,
+.search-result-btn {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: #e4e4e7;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+.playlist-btn:hover,
+.search-result-btn:hover {
+  background-color: rgba(29, 185, 84, 0.2);
+  color: #1db954;
+}
+
+.playlist-hint {
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 11px;
+}
+
+.connect-btn {
+  background-color: #1db954;
+  color: #111417;
+  border: none;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.connect-btn:hover {
+  background-color: #1ed760;
+}

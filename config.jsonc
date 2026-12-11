@@ -1,0 +1,58 @@
+{
+  "layer": "top",
+  "position": "top",
+  "exclusive": true,
+  "height": 52,
+  "margin-top": 8,
+  "margin-left": 10,
+  "modules-left": [
+    "image#album-art",
+    "custom/spotify",
+    "custom/prev",
+    "custom/play-pause",
+    "custom/next",
+    "custom/search"
+  ],
+
+  "image#album-art": {
+    "exec": "python3 '~/.config/waybar/spotify-waybar/spotify.py' --art-path",
+    "size": 38,
+    "interval": 2
+  },
+
+  "custom/spotify": {
+    "exec": "python3 '~/.config/waybar/spotify-waybar/spotify.py'",
+    "return-type": "json",
+    "format": "{text}",
+    "tooltip": true,
+    "escape": false
+  },
+
+  "custom/prev": {
+    "format": "⏮ Back",
+    "tooltip": true,
+    "tooltip-format": "Previous song",
+    "on-click": "playerctl --player=spotify previous"
+  },
+
+  "custom/play-pause": {
+    "format": "⏯",
+    "tooltip": true,
+    "tooltip-format": "Play / Pause",
+    "on-click": "playerctl --player=spotify play-pause"
+  },
+
+  "custom/next": {
+    "format": "Next ⏭",
+    "tooltip": true,
+    "tooltip-format": "Next song",
+    "on-click": "playerctl --player=spotify next"
+  },
+
+  "custom/search": {
+    "format": "🔍 Search",
+    "tooltip": true,
+    "tooltip-format": "Search Spotify",
+    "on-click": "python3 '~/.config/waybar/spotify-waybar/search.py'"
+  }
+}
