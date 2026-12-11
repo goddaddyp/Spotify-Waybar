@@ -104,6 +104,8 @@ class SpotifyCardWindow(Gtk.Window):
         self._dragging = False
         self._drag_press_x = 0.0
         self._drag_press_y = 0.0
+        self._drag_flush_id: int | None = None
+        self._fetching = False
 
         self.event_box = Gtk.EventBox()
         self.event_box.add_events(
@@ -477,17 +479,27 @@ class SpotifyCardWindow(Gtk.Window):
         max_w, max_h = self._get_screen_bounds()
         self._pos_x = max(0, min(max_w - 100, self._pos_x + dx))
         self._pos_y = max(0, min(max_h - 60, self._pos_y + dy))
+        if self._drag_flush_id is None:
+            self._drag_flush_id = GLib.timeout_add(16, self._flush_drag_position)
+        return True
+
+    def _flush_drag_position(self) -> bool:
+        self._drag_flush_id = None
         if HAS_LAYER_SHELL and GtkLayerShell is not None:
             GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, self._pos_x)
             GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, self._pos_y)
         else:
             self.move(self._pos_x, self._pos_y)
-        return True
+        return False
 
     def _on_drag_end(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
         if event.button != 1 or not self._dragging:
             return False
         self._dragging = False
+        if self._drag_flush_id is not None:
+            GLib.source_remove(self._drag_flush_id)
+            self._drag_flush_id = None
+        self._flush_drag_position()
         gdk_win = self.get_window()
         if gdk_win is not None:
             gdk_win.set_cursor(None)
@@ -835,7 +847,27 @@ class SpotifyCardWindow(Gtk.Window):
         backend.start_pkce_auth(cid, _done)
 
     def _refresh_state(self) -> bool:
-        state, new_url = backend.fetch_state(self._last_art_url)
+        if self._fetching or self._dragging:
+            return True
+        self._fetching = True
+        art_url = self._last_art_url
+
+        def _worker() -> None:
+            try:
+                state, new_url = backend.fetch_state(art_url)
+                GLib.idle_add(self._apply_state, state, new_url)
+            except Exception:
+                GLib.idle_add(self._clear_fetching)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True
+
+    def _clear_fetching(self) -> bool:
+        self._fetching = False
+        return False
+
+    def _apply_state(self, state: backend.TrackState, new_url: str) -> bool:
+        self._fetching = False
         self._last_art_url = new_url
 
         if state.status == "stopped":
@@ -899,7 +931,7 @@ class SpotifyCardWindow(Gtk.Window):
                 except Exception:
                     pass
 
-        return True
+        return False
 
 
 def main() -> int:
