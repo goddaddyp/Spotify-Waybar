@@ -32,7 +32,7 @@ CARD_WIDTH = 340
 ART_HEIGHT = 112
 MINI_ART_SIZE = 26
 CORNER_RADIUS = 16
-EXPAND_ANIM_MS = 380
+EXPAND_ANIM_MS = 240
 DRAWER_ANIM_MS = 280
 CSS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "widget.css")
 
@@ -98,8 +98,7 @@ class SpotifyCardWindow(Gtk.Window):
         self._eq_phase = 0.0
         self._eq_timer_id = 0
         self._progress_timer_id = 0
-        self._volume_osd_until = 0.0
-        self._volume_osd_text = ""
+        self._volume_osd_timer_id: int | None = None
         self._search_open = False
         self._playlists_open = False
         self._expanded = False
@@ -129,15 +128,13 @@ class SpotifyCardWindow(Gtk.Window):
         self.event_box.connect("scroll-event", self._on_scroll_volume)
         self.add(self.event_box)
 
-        self.root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.event_box.add(self.root_box)
+        self.view_stack = Gtk.Stack()
+        self.view_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.view_stack.set_transition_duration(EXPAND_ANIM_MS)
+        self.view_stack.set_homogeneous(False)
+        self.event_box.add(self.view_stack)
 
-        # Minimized pill (revealed when pointer is away)
-        self.mini_revealer = Gtk.Revealer()
-        self.mini_revealer.set_transition_type(Gtk.RevealerTransitionType.CROSSFADE)
-        self.mini_revealer.set_transition_duration(260)
-        self.mini_revealer.set_reveal_child(True)
-
+        # Minimized pill (shown when pointer is away)
         self.mini_event_box = Gtk.EventBox()
         self.mini_event_box.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK)
         self.mini_event_box.connect("enter-notify-event", self._on_pointer_enter)
@@ -145,6 +142,7 @@ class SpotifyCardWindow(Gtk.Window):
         self.mini_pill = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.mini_pill.get_style_context().add_class("mini-pill")
         self.mini_pill.set_halign(Gtk.Align.START)
+        self.mini_pill.set_valign(Gtk.Align.START)
         self.mini_event_box.add(self.mini_pill)
 
         self.mini_art = Gtk.DrawingArea()
@@ -152,7 +150,9 @@ class SpotifyCardWindow(Gtk.Window):
         self.mini_art.connect("draw", self._on_draw_mini_art)
         self.mini_pill.pack_start(self.mini_art, False, False, 0)
 
-        self.mini_status = Gtk.Label(label="♪")
+        self.mini_status = Gtk.Image.new_from_icon_name(
+            "audio-x-generic-symbolic", Gtk.IconSize.MENU
+        )
         self.mini_status.get_style_context().add_class("mini-status")
         self.mini_pill.pack_start(self.mini_status, False, False, 0)
 
@@ -167,20 +167,14 @@ class SpotifyCardWindow(Gtk.Window):
         self.eq_area.connect("draw", self._on_draw_eq)
         self.mini_pill.pack_start(self.eq_area, False, False, 0)
 
-        self.mini_revealer.add(self.mini_event_box)
-        self.root_box.pack_start(self.mini_revealer, False, False, 0)
+        self.view_stack.add_named(self.mini_event_box, "mini")
 
-        # Expanded full card (smoothly revealed on hover)
-        self.card_revealer = Gtk.Revealer()
-        self.card_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self.card_revealer.set_transition_duration(EXPAND_ANIM_MS)
-        self.card_revealer.set_reveal_child(False)
-
+        # Expanded full card
         self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.card.get_style_context().add_class("card")
         self.card.set_size_request(CARD_WIDTH, -1)
-        self.card_revealer.add(self.card)
-        self.root_box.pack_start(self.card_revealer, False, False, 0)
+        self.view_stack.add_named(self.card, "card")
+        self.view_stack.set_visible_child_name("mini")
 
         # Top artwork + metadata overlay
         self.overlay = Gtk.Overlay()
@@ -195,11 +189,31 @@ class SpotifyCardWindow(Gtk.Window):
         overlay_box.get_style_context().add_class("art-overlay")
         overlay_box.set_size_request(CARD_WIDTH, ART_HEIGHT)
 
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.meta_top = Gtk.Label(label="Spotify")
         self.meta_top.get_style_context().add_class("meta-top")
         self.meta_top.set_xalign(0.0)
         self.meta_top.set_ellipsize(Pango.EllipsizeMode.END)
-        overlay_box.pack_start(self.meta_top, False, False, 0)
+        top_row.pack_start(self.meta_top, True, True, 0)
+
+        # Dedicated volume OSD pill (top-right of artwork)
+        self.volume_osd_revealer = Gtk.Revealer()
+        self.volume_osd_revealer.set_transition_type(Gtk.RevealerTransitionType.CROSSFADE)
+        self.volume_osd_revealer.set_transition_duration(150)
+        self.volume_osd_revealer.set_reveal_child(False)
+
+        vol_osd_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        vol_osd_box.get_style_context().add_class("volume-osd")
+        self.volume_osd_icon = Gtk.Image.new_from_icon_name(
+            "audio-volume-high-symbolic", Gtk.IconSize.MENU
+        )
+        self.volume_osd_label = Gtk.Label(label="100%")
+        vol_osd_box.pack_start(self.volume_osd_icon, False, False, 0)
+        vol_osd_box.pack_start(self.volume_osd_label, False, False, 0)
+        self.volume_osd_revealer.add(vol_osd_box)
+        top_row.pack_end(self.volume_osd_revealer, False, False, 0)
+
+        overlay_box.pack_start(top_row, False, False, 0)
 
         spacer = Gtk.Box()
         overlay_box.pack_start(spacer, True, True, 0)
@@ -239,13 +253,15 @@ class SpotifyCardWindow(Gtk.Window):
         self.seek_scale.connect("button-release-event", self._on_seek_release)
         self.card.pack_start(self.seek_scale, False, False, 0)
 
-        # Bottom controls bar
+        # Bottom controls bar (GTK symbolic icons)
         self.controls_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self.controls_bar.get_style_context().add_class("controls-bar")
 
         left_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        more_btn = self._make_button("•••", "Select playlist", self._on_toggle_playlists)
-        self.shuffle_btn = self._make_button("🔀", "Toggle shuffle", self._on_toggle_shuffle)
+        more_btn = self._make_button("open-menu-symbolic", "Select playlist", self._on_toggle_playlists)
+        self.shuffle_btn = self._make_button(
+            "media-playlist-shuffle-symbolic", "Toggle shuffle", self._on_toggle_shuffle
+        )
         self.shuffle_btn.get_style_context().add_class("ctrl-btn-dim")
         left_box.pack_start(more_btn, False, False, 0)
         left_box.pack_start(self.shuffle_btn, False, False, 0)
@@ -253,10 +269,19 @@ class SpotifyCardWindow(Gtk.Window):
 
         center_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         center_box.set_halign(Gtk.Align.CENTER)
-        prev_btn = self._make_button("⏮", "Previous track", lambda _b: backend.send_command("previous"))
-        self.play_btn = self._make_button("▶", "Play / Pause", self._on_play_pause_clicked)
+        prev_btn = self._make_button(
+            "media-skip-backward-symbolic", "Previous track", lambda _b: backend.send_command("previous")
+        )
+        self.play_btn = self._make_button(
+            "media-playback-start-symbolic",
+            "Play / Pause",
+            self._on_play_pause_clicked,
+            icon_size=Gtk.IconSize.LARGE_TOOLBAR,
+        )
         self.play_btn.get_style_context().add_class("ctrl-btn-play")
-        next_btn = self._make_button("⏭", "Next track", lambda _b: backend.send_command("next"))
+        next_btn = self._make_button(
+            "media-skip-forward-symbolic", "Next track", lambda _b: backend.send_command("next")
+        )
 
         center_box.pack_start(prev_btn, False, False, 0)
         center_box.pack_start(self.play_btn, False, False, 0)
@@ -264,9 +289,13 @@ class SpotifyCardWindow(Gtk.Window):
         self.controls_bar.set_center_widget(center_box)
 
         right_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        self.loop_btn = self._make_button("🔁", "Cycle repeat", self._on_cycle_loop)
+        self.loop_btn = self._make_button(
+            "media-playlist-repeat-symbolic", "Cycle repeat", self._on_cycle_loop
+        )
         self.loop_btn.get_style_context().add_class("ctrl-btn-dim")
-        search_btn = self._make_button("🔍", "Search and play song", self._on_toggle_search)
+        search_btn = self._make_button(
+            "system-search-symbolic", "Search and play song", self._on_toggle_search
+        )
         right_box.pack_start(self.loop_btn, False, False, 0)
         right_box.pack_start(search_btn, False, False, 0)
         self.controls_bar.pack_end(right_box, False, False, 0)
@@ -295,7 +324,7 @@ class SpotifyCardWindow(Gtk.Window):
         self.search_revealer.add(self.search_box)
         self.card.pack_start(self.search_revealer, False, False, 0)
 
-        # Playlist drawer (triggered by •••)
+        # Playlist drawer (triggered by menu button)
         self.playlist_revealer = Gtk.Revealer()
         self.playlist_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
         self.playlist_revealer.set_transition_duration(DRAWER_ANIM_MS)
@@ -308,7 +337,6 @@ class SpotifyCardWindow(Gtk.Window):
 
         self.connect("destroy", Gtk.main_quit)
         self.show_all()
-        self.card_revealer.hide()
         self.resize(1, 1)
 
         self._refresh_state()
@@ -379,13 +407,30 @@ class SpotifyCardWindow(Gtk.Window):
         """.encode("utf-8")
         self._accent_provider.load_from_data(css)
 
-    def _make_button(self, label: str, tooltip: str, handler) -> Gtk.Button:
-        btn = Gtk.Button(label=label)
+    def _make_button(
+        self,
+        icon_name: str,
+        tooltip: str,
+        handler,
+        icon_size: Gtk.IconSize = Gtk.IconSize.MENU,
+    ) -> Gtk.Button:
+        btn = Gtk.Button()
+        btn.set_image(Gtk.Image.new_from_icon_name(icon_name, icon_size))
         btn.get_style_context().add_class("ctrl-btn")
         btn.set_tooltip_text(tooltip)
         btn.set_can_focus(False)
         btn.connect("clicked", handler)
         return btn
+
+    def _set_button_icon(
+        self,
+        btn: Gtk.Button,
+        icon_name: str,
+        icon_size: Gtk.IconSize = Gtk.IconSize.MENU,
+    ) -> None:
+        img = btn.get_image()
+        if isinstance(img, Gtk.Image):
+            img.set_from_icon_name(icon_name, icon_size)
 
     def _set_keyboard_exclusive(self, exclusive: bool) -> None:
         if HAS_LAYER_SHELL and GtkLayerShell is not None:
@@ -440,10 +485,9 @@ class SpotifyCardWindow(Gtk.Window):
         if not self._seeking and self._track_length_sec > 0:
             self._track_pos_sec = min(self._track_length_sec, self._track_pos_sec + dt)
             self.seek_scale.set_value(max(0.0, min(1.0, self._track_pos_sec / self._track_length_sec)))
-            if now >= self._volume_osd_until:
-                rem = max(0, int(self._track_length_sec - self._track_pos_sec))
-                mins, secs = divmod(rem, 60)
-                self.time_label.set_text(f"-{mins}:{secs:02d}")
+            rem = max(0, int(self._track_length_sec - self._track_pos_sec))
+            mins, secs = divmod(rem, 60)
+            self.time_label.set_text(f"-{mins}:{secs:02d}")
 
         self._sync_ticks += 1
         if self._sync_ticks >= 15:
@@ -457,18 +501,14 @@ class SpotifyCardWindow(Gtk.Window):
             return
         self._expanded = expanded
         if expanded:
-            self.card_revealer.show()
-            self.mini_revealer.set_reveal_child(False)
-            self.card_revealer.set_reveal_child(True)
+            self.view_stack.set_visible_child_name("card")
         else:
-            self.card_revealer.set_reveal_child(False)
-            self.mini_revealer.set_reveal_child(True)
+            self.view_stack.set_visible_child_name("mini")
             GLib.timeout_add(EXPAND_ANIM_MS + 30, self._shrink_window_if_collapsed)
         self._ensure_eq_timer()
 
     def _shrink_window_if_collapsed(self) -> bool:
         if not self._expanded:
-            self.card_revealer.hide()
             self.resize(1, 1)
         return False
 
@@ -625,15 +665,40 @@ class SpotifyCardWindow(Gtk.Window):
         return True
 
     def _show_volume_osd(self, pct: int) -> bool:
-        self._volume_osd_text = f"🔊 {pct}%"
-        self._volume_osd_until = time.monotonic() + 1.2
-        self.time_label.set_text(self._volume_osd_text)
+        icon_name = (
+            "audio-volume-muted-symbolic"
+            if pct == 0
+            else "audio-volume-low-symbolic"
+            if pct < 35
+            else "audio-volume-medium-symbolic"
+            if pct < 70
+            else "audio-volume-high-symbolic"
+        )
+        self.volume_osd_icon.set_from_icon_name(icon_name, Gtk.IconSize.MENU)
+        self.volume_osd_label.set_text(f"{pct}%")
+        self.volume_osd_revealer.set_reveal_child(True)
+
+        if self._volume_osd_timer_id is not None:
+            GLib.source_remove(self._volume_osd_timer_id)
+        self._volume_osd_timer_id = GLib.timeout_add(1200, self._hide_volume_osd)
+        return False
+
+    def _hide_volume_osd(self) -> bool:
+        self._volume_osd_timer_id = None
+        self.volume_osd_revealer.set_reveal_child(False)
         return False
 
     def _on_play_pause_clicked(self, _btn: Gtk.Button) -> None:
         self._is_playing = not self._is_playing
-        self.play_btn.set_label("⏸" if self._is_playing else "▶")
-        self.mini_status.set_text("▶" if self._is_playing else "⏸")
+        self._set_button_icon(
+            self.play_btn,
+            "media-playback-pause-symbolic" if self._is_playing else "media-playback-start-symbolic",
+            Gtk.IconSize.LARGE_TOOLBAR,
+        )
+        self.mini_status.set_from_icon_name(
+            "media-playback-start-symbolic" if self._is_playing else "media-playback-pause-symbolic",
+            Gtk.IconSize.MENU,
+        )
         self._ensure_eq_timer()
         self._ensure_progress_timer()
         backend.send_command("play-pause")
@@ -932,13 +997,17 @@ class SpotifyCardWindow(Gtk.Window):
             self._is_playing = False
             self._track_pos_sec = 0.0
             self._track_length_sec = 0.0
-            self.mini_status.set_text("♪")
+            self.mini_status.set_from_icon_name(
+                "audio-x-generic-symbolic", Gtk.IconSize.MENU
+            )
             self.mini_title.set_text("Spotify Offline")
             self.meta_top.set_text("Spotify")
             self.artist_label.set_text("Open Spotify to play music")
             self.title_label.set_text("Spotify Offline")
             self.time_label.set_text("")
-            self.play_btn.set_label("▶")
+            self._set_button_icon(
+                self.play_btn, "media-playback-start-symbolic", Gtk.IconSize.LARGE_TOOLBAR
+            )
             if not self._seeking:
                 self.seek_scale.set_value(0.0)
             if self._pixbuf is not None or self._loaded_art_url:
@@ -955,16 +1024,24 @@ class SpotifyCardWindow(Gtk.Window):
             self._track_length_sec = state.length_sec
             self._last_tick_mono = time.monotonic()
             self._loop_mode = state.loop
-            self.mini_status.set_text("▶" if self._is_playing else "⏸")
+            self.mini_status.set_from_icon_name(
+                "media-playback-start-symbolic"
+                if self._is_playing
+                else "media-playback-pause-symbolic",
+                Gtk.IconSize.MENU,
+            )
             self.mini_title.set_text(state.title)
             self.meta_top.set_text(state.album or "Spotify")
             self.artist_label.set_text(state.artist)
             self.title_label.set_text(state.title)
-            if time.monotonic() < self._volume_osd_until:
-                self.time_label.set_text(self._volume_osd_text)
-            else:
-                self.time_label.set_text(state.remaining_text)
-            self.play_btn.set_label("⏸" if self._is_playing else "▶")
+            self.time_label.set_text(state.remaining_text)
+            self._set_button_icon(
+                self.play_btn,
+                "media-playback-pause-symbolic"
+                if self._is_playing
+                else "media-playback-start-symbolic",
+                Gtk.IconSize.LARGE_TOOLBAR,
+            )
             if not self._seeking:
                 self.seek_scale.set_value(state.progress)
 
@@ -976,7 +1053,12 @@ class SpotifyCardWindow(Gtk.Window):
             loop_active = state.loop in ("Playlist", "Track")
             loop_ctx.remove_class("ctrl-btn-active" if not loop_active else "ctrl-btn-dim")
             loop_ctx.add_class("ctrl-btn-active" if loop_active else "ctrl-btn-dim")
-            self.loop_btn.set_label("🔂" if state.loop == "Track" else "🔁")
+            self._set_button_icon(
+                self.loop_btn,
+                "media-playlist-repeat-song-symbolic"
+                if state.loop == "Track"
+                else "media-playlist-repeat-symbolic",
+            )
 
             if state.art_path and state.art_url != self._loaded_art_url:
                 try:

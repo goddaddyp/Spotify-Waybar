@@ -194,3 +194,13 @@ scale.seek-bar:hover slider {
 .connect-btn:hover {
   background-color: #1ed760;
 }
+
+.volume-osd {
+  background-color: rgba(18, 22, 26, 0.82);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 700;
+}
