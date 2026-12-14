@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Spotify MPRIS & optional Web API backend for the floating card widget."""
+"""Spotify MPRIS (in-process D-Bus + playerctl fallback) & Web API backend."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import hashlib
 import http.server
 import json
 import os
-import re
 import secrets
 import shutil
 import subprocess
@@ -18,7 +17,22 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
+try:
+    import gi
+
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+
+    HAS_GIO = True
+except Exception:
+    HAS_GIO = False
+
 PLAYER = "spotify"
+MPRIS_BUS = f"org.mpris.MediaPlayer2.{PLAYER}"
+MPRIS_PATH = "/org/mpris/MediaPlayer2"
+MPRIS_PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
+PROPS_IFACE = "org.freedesktop.DBus.Properties"
+
 SEP = "\x1f"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ART_PATH = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "spotify-widget-art.jpg")
@@ -33,6 +47,20 @@ FORMAT_STR = (
     f"{{{{status}}}}{SEP}{{{{artist}}}}{SEP}{{{{title}}}}{SEP}"
     f"{{{{album}}}}{SEP}{{{{mpris:artUrl}}}}{SEP}{{{{position}}}}{SEP}{{{{mpris:length}}}}"
 )
+
+_dbus_bus: Gio.DBusConnection | None = None
+
+
+def _get_bus() -> Gio.DBusConnection | None:
+    global _dbus_bus
+    if not HAS_GIO:
+        return None
+    if _dbus_bus is None or _dbus_bus.is_closed():
+        try:
+            _dbus_bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except Exception:
+            _dbus_bus = None
+    return _dbus_bus
 
 
 @dataclass
@@ -93,8 +121,69 @@ def _sync_art(art_url: str, status: str, last_url: str) -> tuple[str, str]:
     return last_url, ART_PATH if os.path.exists(ART_PATH) else ""
 
 
+def _fetch_state_dbus(last_art_url: str) -> tuple[TrackState, str] | None:
+    bus = _get_bus()
+    if bus is None:
+        return None
+    try:
+        res = bus.call_sync(
+            MPRIS_BUS,
+            MPRIS_PATH,
+            PROPS_IFACE,
+            "GetAll",
+            GLib.Variant("(s)", (MPRIS_PLAYER_IFACE,)),
+            GLib.VariantType("(a{sv})"),
+            Gio.DBusCallFlags.NONE,
+            500,
+            None,
+        )
+        props: dict = res.unpack()[0]
+    except Exception:
+        return TrackState(), ""
+
+    status = str(props.get("PlaybackStatus", "Stopped")).strip().lower()
+    if status not in ("playing", "paused"):
+        return TrackState(), ""
+
+    meta = props.get("Metadata", {}) or {}
+    artists = meta.get("xesam:artist") or []
+    if isinstance(artists, (list, tuple)):
+        artist = ", ".join(str(a) for a in artists if a).strip()
+    else:
+        artist = str(artists).strip()
+
+    title = str(meta.get("xesam:title") or "").strip()
+    album = str(meta.get("xesam:album") or "").strip()
+    art_url = str(meta.get("mpris:artUrl") or "").strip()
+    pos_sec = float(props.get("Position", 0) or 0) / 1_000_000.0
+    len_sec = float(meta.get("mpris:length", 0) or 0) / 1_000_000.0
+    shuffle_on = bool(props.get("Shuffle", False))
+    loop_mode = str(props.get("LoopStatus", "None") or "None")
+
+    new_url, art_path = _sync_art(art_url, status, last_art_url)
+    return (
+        TrackState(
+            status=status,
+            artist=artist or "Unknown Artist",
+            title=title or "Spotify",
+            album=album,
+            art_path=art_path,
+            art_url=new_url,
+            position_sec=pos_sec,
+            length_sec=len_sec,
+            shuffle=shuffle_on,
+            loop=loop_mode,
+        ),
+        new_url,
+    )
+
+
 def fetch_state(last_art_url: str = "") -> tuple[TrackState, str]:
     """Query current Spotify track, progress, and album art."""
+    dbus_result = _fetch_state_dbus(last_art_url)
+    if dbus_result is not None:
+        return dbus_result
+
     try:
         res = subprocess.run(
             ["playerctl", f"--player={PLAYER}", "metadata", "--format", FORMAT_STR],
@@ -128,29 +217,6 @@ def fetch_state(last_art_url: str = "") -> tuple[TrackState, str]:
         len_sec = 0.0
 
     new_url, art_path = _sync_art(art_url, status, last_art_url)
-
-    shuffle_on = False
-    loop_mode = "None"
-    try:
-        shuf_res = subprocess.run(
-            ["playerctl", f"--player={PLAYER}", "shuffle"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if shuf_res.returncode == 0:
-            shuffle_on = shuf_res.stdout.strip().lower() == "on"
-        loop_res = subprocess.run(
-            ["playerctl", f"--player={PLAYER}", "loop"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if loop_res.returncode == 0:
-            loop_mode = loop_res.stdout.strip() or "None"
-    except Exception:
-        pass
-
     return (
         TrackState(
             status=status,
@@ -161,8 +227,6 @@ def fetch_state(last_art_url: str = "") -> tuple[TrackState, str]:
             art_url=new_url,
             position_sec=pos_sec,
             length_sec=len_sec,
-            shuffle=shuffle_on,
-            loop=loop_mode,
         ),
         new_url,
     )
@@ -261,7 +325,7 @@ def start_follow_listener(on_change) -> None:
 
 def open_uri(uri: str) -> None:
     """Open or play a Spotify URI via playerctl, spotify CLI, or xdg-open."""
-    if uri.startswith("spotify:track:") or uri.startswith("spotify:album:") or uri.startswith("spotify:playlist:"):
+    if uri.startswith(("spotify:track:", "spotify:album:", "spotify:playlist:")):
         res = subprocess.run(
             ["playerctl", f"--player={PLAYER}", "open", uri],
             stdout=subprocess.DEVNULL,
@@ -487,7 +551,6 @@ def search_tracks(query: str, limit: int = 5) -> list[tuple[str, str]]:
         except Exception:
             pass
 
-    # Fallback: public iTunes track metadata so user can still pick exact song + artist
     try:
         itunes_url = "https://itunes.apple.com/search?" + urllib.parse.urlencode(
             {"term": q, "entity": "song", "limit": limit}

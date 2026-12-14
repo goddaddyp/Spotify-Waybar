@@ -55,4 +55,4 @@ To uninstall:
 ```bash
 bash install.sh --uninstall
 ```
->>>>>>> 3a5ea14 (Initial commit: Spotify floating card widget)
+

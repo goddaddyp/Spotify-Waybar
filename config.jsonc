@@ -15,9 +15,9 @@
   ],
 
   "image#album-art": {
-    "exec": "python3 '~/.config/waybar/spotify-waybar/spotify.py' --art-path",
+    "exec": "p=\"${XDG_RUNTIME_DIR:-/tmp}/spotify-widget-art.jpg\"; [ -f \"$p\" ] && printf '%s\\n' \"$p\"",
     "size": 38,
-    "interval": 2
+    "interval": 5
   },
 
   "custom/spotify": {

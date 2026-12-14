@@ -89,10 +89,15 @@ class SpotifyCardWindow(Gtk.Window):
         self._loaded_art_url = ""
         self._accent_rgb = (29, 185, 84)
         self._is_playing = False
+        self._track_pos_sec = 0.0
         self._track_length_sec = 0.0
+        self._last_tick_mono = time.monotonic()
+        self._sync_ticks = 0
         self._seeking = False
         self._loop_mode = "None"
         self._eq_phase = 0.0
+        self._eq_timer_id = 0
+        self._progress_timer_id = 0
         self._volume_osd_until = 0.0
         self._volume_osd_text = ""
         self._search_open = False
@@ -306,8 +311,6 @@ class SpotifyCardWindow(Gtk.Window):
 
         self._refresh_state()
         backend.start_follow_listener(lambda: GLib.idle_add(self._refresh_state))
-        GLib.timeout_add(1000, self._refresh_state)
-        GLib.timeout_add(75, self._tick_equalizer)
 
     def _load_css(self) -> None:
         provider = Gtk.CssProvider()
@@ -341,7 +344,6 @@ class SpotifyCardWindow(Gtk.Window):
                 best_rgb = (r, g, b)
 
         r, g, b = best_rgb
-        # Boost slightly if too dark so progress bar stays visible
         hi = max(r, g, b)
         if 0 < hi < 150:
             factor = 150.0 / hi
@@ -406,6 +408,48 @@ class SpotifyCardWindow(Gtk.Window):
             GLib.source_remove(self._collapse_timer_id)
             self._collapse_timer_id = None
 
+    def _ensure_eq_timer(self) -> None:
+        if self._is_playing and not self._expanded:
+            if not self._eq_timer_id:
+                self._eq_timer_id = GLib.timeout_add(150, self._tick_equalizer)
+        elif self._eq_timer_id:
+            GLib.source_remove(self._eq_timer_id)
+            self._eq_timer_id = 0
+
+    def _ensure_progress_timer(self) -> None:
+        if self._is_playing:
+            if not self._progress_timer_id:
+                self._last_tick_mono = time.monotonic()
+                self._sync_ticks = 0
+                self._progress_timer_id = GLib.timeout_add(1000, self._tick_progress)
+        elif self._progress_timer_id:
+            GLib.source_remove(self._progress_timer_id)
+            self._progress_timer_id = 0
+
+    def _tick_progress(self) -> bool:
+        if not self._is_playing:
+            self._progress_timer_id = 0
+            return False
+
+        now = time.monotonic()
+        dt = max(0.0, now - self._last_tick_mono)
+        self._last_tick_mono = now
+
+        if not self._seeking and self._track_length_sec > 0:
+            self._track_pos_sec = min(self._track_length_sec, self._track_pos_sec + dt)
+            self.seek_scale.set_value(max(0.0, min(1.0, self._track_pos_sec / self._track_length_sec)))
+            if now >= self._volume_osd_until:
+                rem = max(0, int(self._track_length_sec - self._track_pos_sec))
+                mins, secs = divmod(rem, 60)
+                self.time_label.set_text(f"-{mins}:{secs:02d}")
+
+        self._sync_ticks += 1
+        if self._sync_ticks >= 15:
+            self._sync_ticks = 0
+            self._refresh_state()
+
+        return True
+
     def _set_expanded(self, expanded: bool) -> None:
         if self._expanded == expanded:
             return
@@ -418,6 +462,7 @@ class SpotifyCardWindow(Gtk.Window):
             self.card_revealer.set_reveal_child(False)
             self.mini_revealer.set_reveal_child(True)
             GLib.timeout_add(EXPAND_ANIM_MS + 30, self._shrink_window_if_collapsed)
+        self._ensure_eq_timer()
 
     def _shrink_window_if_collapsed(self) -> bool:
         if not self._expanded:
@@ -525,9 +570,11 @@ class SpotifyCardWindow(Gtk.Window):
         return False
 
     def _tick_equalizer(self) -> bool:
-        if self._is_playing and not self._expanded:
-            self._eq_phase += 0.55
-            self.eq_area.queue_draw()
+        if not self._is_playing or self._expanded:
+            self._eq_timer_id = 0
+            return False
+        self._eq_phase += 0.55
+        self.eq_area.queue_draw()
         return True
 
     def _on_seek_press(self, _widget: Gtk.Widget, _event: Gdk.EventButton) -> bool:
@@ -538,6 +585,8 @@ class SpotifyCardWindow(Gtk.Window):
         self._seeking = False
         if self._track_length_sec > 0:
             target = self.seek_scale.get_value() * self._track_length_sec
+            self._track_pos_sec = target
+            self._last_tick_mono = time.monotonic()
             backend.seek_to(target)
         return False
 
@@ -569,6 +618,8 @@ class SpotifyCardWindow(Gtk.Window):
         self._is_playing = not self._is_playing
         self.play_btn.set_label("⏸" if self._is_playing else "▶")
         self.mini_status.set_text("▶" if self._is_playing else "⏸")
+        self._ensure_eq_timer()
+        self._ensure_progress_timer()
         backend.send_command("play-pause")
 
     def _on_toggle_shuffle(self, _btn: Gtk.Button) -> None:
@@ -610,15 +661,6 @@ class SpotifyCardWindow(Gtk.Window):
         ctx.clip()
 
         if self._pixbuf is not None:
-            pw = self._pixbuf.get_width()
-            ph = self._pixbuf.get_height()
-            scale = max(width / pw, height / ph)
-            sw = pw * scale
-            sh = ph * scale
-            ox = (width - sw) / 2.0
-            oy = (height - sh) / 2.0
-            ctx.translate(ox, oy)
-            ctx.scale(scale, scale)
             Gdk.cairo_set_source_pixbuf(ctx, self._pixbuf, 0, 0)
             ctx.paint()
         else:
@@ -848,7 +890,7 @@ class SpotifyCardWindow(Gtk.Window):
 
     def _refresh_state(self) -> bool:
         if self._fetching or self._dragging:
-            return True
+            return False
         self._fetching = True
         art_url = self._last_art_url
 
@@ -860,7 +902,7 @@ class SpotifyCardWindow(Gtk.Window):
                 GLib.idle_add(self._clear_fetching)
 
         threading.Thread(target=_worker, daemon=True).start()
-        return True
+        return False
 
     def _clear_fetching(self) -> bool:
         self._fetching = False
@@ -872,6 +914,7 @@ class SpotifyCardWindow(Gtk.Window):
 
         if state.status == "stopped":
             self._is_playing = False
+            self._track_pos_sec = 0.0
             self._track_length_sec = 0.0
             self.mini_status.set_text("♪")
             self.mini_title.set_text("Spotify Offline")
@@ -892,7 +935,9 @@ class SpotifyCardWindow(Gtk.Window):
                 self.eq_area.queue_draw()
         else:
             self._is_playing = state.status == "playing"
+            self._track_pos_sec = state.position_sec
             self._track_length_sec = state.length_sec
+            self._last_tick_mono = time.monotonic()
             self._loop_mode = state.loop
             self.mini_status.set_text("▶" if self._is_playing else "⏸")
             self.mini_title.set_text(state.title)
@@ -919,18 +964,32 @@ class SpotifyCardWindow(Gtk.Window):
 
             if state.art_path and state.art_url != self._loaded_art_url:
                 try:
-                    self._pixbuf = GdkPixbuf.Pixbuf.new_from_file(state.art_path)
+                    raw = GdkPixbuf.Pixbuf.new_from_file(state.art_path)
+                    pw, ph = raw.get_width(), raw.get_height()
+                    scale = max(CARD_WIDTH / pw, ART_HEIGHT / ph)
+                    sw = max(CARD_WIDTH, int(round(pw * scale)))
+                    sh = max(ART_HEIGHT, int(round(ph * scale)))
+                    scaled = raw.scale_simple(sw, sh, GdkPixbuf.InterpType.BILINEAR)
+                    if scaled is not None:
+                        ox = max(0, (sw - CARD_WIDTH) // 2)
+                        oy = max(0, (sh - ART_HEIGHT) // 2)
+                        self._pixbuf = scaled.new_subpixbuf(ox, oy, CARD_WIDTH, ART_HEIGHT)
+                    else:
+                        self._pixbuf = raw
+
                     self._mini_pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
                         state.art_path, MINI_ART_SIZE, MINI_ART_SIZE, True
                     )
                     self._loaded_art_url = state.art_url
-                    r, g, b = self._extract_accent_color(self._pixbuf)
+                    r, g, b = self._extract_accent_color(raw)
                     self._apply_accent_color(r, g, b)
                     self.art_area.queue_draw()
                     self.mini_art.queue_draw()
                 except Exception:
                     pass
 
+        self._ensure_eq_timer()
+        self._ensure_progress_timer()
         return False
 
 
