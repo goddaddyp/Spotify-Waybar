@@ -109,6 +109,8 @@ class SpotifyCardWindow(Gtk.Window):
         self._dragging = False
         self._drag_press_x = 0.0
         self._drag_press_y = 0.0
+        self._drag_cur_x = 0.0
+        self._drag_cur_y = 0.0
         self._drag_flush_id: int | None = None
         self._fetching = False
 
@@ -509,42 +511,56 @@ class SpotifyCardWindow(Gtk.Window):
         self._dragging = True
         self._drag_press_x = event.x
         self._drag_press_y = event.y
+        self._drag_cur_x = event.x
+        self._drag_cur_y = event.y
         gdk_win = self.get_window()
         if gdk_win is not None:
-            gdk_win.set_cursor(Gdk.Cursor.new_for_display(gdk_win.get_display(), Gdk.CursorType.FLEUR))
+            gdk_win.set_cursor(
+                Gdk.Cursor.new_for_display(gdk_win.get_display(), Gdk.CursorType.FLEUR)
+            )
+        if self._drag_flush_id is None:
+            self._drag_flush_id = self.add_tick_callback(self._on_drag_tick)
         return True
 
     def _on_drag_motion(self, _widget: Gtk.Widget, event: Gdk.EventMotion) -> bool:
         if not self._dragging:
             return False
-        dx = int(round(event.x - self._drag_press_x))
-        dy = int(round(event.y - self._drag_press_y))
+        self._drag_cur_x = event.x
+        self._drag_cur_y = event.y
+        return True
+
+    def _on_drag_tick(self, _widget: Gtk.Widget, _frame_clock: Gdk.FrameClock) -> bool:
+        if not self._dragging:
+            self._drag_flush_id = None
+            return GLib.SOURCE_REMOVE
+
+        dx = int(round(self._drag_cur_x - self._drag_press_x))
+        dy = int(round(self._drag_cur_y - self._drag_press_y))
         if dx == 0 and dy == 0:
-            return True
+            return GLib.SOURCE_CONTINUE
+
         max_w, max_h = self._get_screen_bounds()
         self._pos_x = max(0, min(max_w - 100, self._pos_x + dx))
         self._pos_y = max(0, min(max_h - 60, self._pos_y + dy))
-        if self._drag_flush_id is None:
-            self._drag_flush_id = GLib.timeout_add(16, self._flush_drag_position)
-        return True
 
-    def _flush_drag_position(self) -> bool:
-        self._drag_flush_id = None
+        self._drag_cur_x = self._drag_press_x
+        self._drag_cur_y = self._drag_press_y
+
         if HAS_LAYER_SHELL and GtkLayerShell is not None:
             GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, self._pos_x)
             GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, self._pos_y)
         else:
             self.move(self._pos_x, self._pos_y)
-        return False
+
+        return GLib.SOURCE_CONTINUE
 
     def _on_drag_end(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
         if event.button != 1 or not self._dragging:
             return False
         self._dragging = False
         if self._drag_flush_id is not None:
-            GLib.source_remove(self._drag_flush_id)
+            self.remove_tick_callback(self._drag_flush_id)
             self._drag_flush_id = None
-        self._flush_drag_position()
         gdk_win = self.get_window()
         if gdk_win is not None:
             gdk_win.set_cursor(None)

@@ -40,6 +40,8 @@ window#waybar {
 #custom-prev,
 #custom-play-pause,
 #custom-next,
+#custom-vol-down,
+#custom-vol-up,
 #custom-search {
   background-color: #27272a;
   color: #f4f4f5;
@@ -53,7 +55,9 @@ window#waybar {
 
 #custom-prev:hover,
 #custom-play-pause:hover,
-#custom-next:hover {
+#custom-next:hover,
+#custom-vol-down:hover,
+#custom-vol-up:hover {
   background-color: #3f3f46;
   border-color: #1db954;
   color: #1db954;
