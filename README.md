@@ -1,4 +1,4 @@
-<<<<<<< HEAD
+
 # Spotify-Waybar
 =======
 # Spotify Floating Card Widget
