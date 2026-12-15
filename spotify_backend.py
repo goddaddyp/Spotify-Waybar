@@ -49,6 +49,7 @@ FORMAT_STR = (
 )
 
 _dbus_bus: Gio.DBusConnection | None = None
+_last_track_id: str = ""
 
 
 def _get_bus() -> Gio.DBusConnection | None:
@@ -61,6 +62,69 @@ def _get_bus() -> Gio.DBusConnection | None:
         except Exception:
             _dbus_bus = None
     return _dbus_bus
+
+
+def _dbus_call(method: str, params: GLib.Variant | None = None) -> bool:
+    bus = _get_bus()
+    if bus is None:
+        return False
+    try:
+        bus.call_sync(
+            MPRIS_BUS,
+            MPRIS_PATH,
+            MPRIS_PLAYER_IFACE,
+            method,
+            params,
+            None,
+            Gio.DBusCallFlags.NONE,
+            500,
+            None,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _dbus_get_prop(prop: str):
+    bus = _get_bus()
+    if bus is None:
+        return None
+    try:
+        res = bus.call_sync(
+            MPRIS_BUS,
+            MPRIS_PATH,
+            PROPS_IFACE,
+            "Get",
+            GLib.Variant("(ss)", (MPRIS_PLAYER_IFACE, prop)),
+            GLib.VariantType("(v)"),
+            Gio.DBusCallFlags.NONE,
+            500,
+            None,
+        )
+        return res.unpack()[0]
+    except Exception:
+        return None
+
+
+def _dbus_set_prop(prop: str, value: GLib.Variant) -> bool:
+    bus = _get_bus()
+    if bus is None:
+        return False
+    try:
+        bus.call_sync(
+            MPRIS_BUS,
+            MPRIS_PATH,
+            PROPS_IFACE,
+            "Set",
+            GLib.Variant("(ssv)", (MPRIS_PLAYER_IFACE, prop, value)),
+            None,
+            Gio.DBusCallFlags.NONE,
+            500,
+            None,
+        )
+        return True
+    except Exception:
+        return False
 
 
 @dataclass
@@ -122,6 +186,7 @@ def _sync_art(art_url: str, status: str, last_url: str) -> tuple[str, str]:
 
 
 def _fetch_state_dbus(last_art_url: str) -> tuple[TrackState, str] | None:
+    global _last_track_id
     bus = _get_bus()
     if bus is None:
         return None
@@ -143,9 +208,11 @@ def _fetch_state_dbus(last_art_url: str) -> tuple[TrackState, str] | None:
 
     status = str(props.get("PlaybackStatus", "Stopped")).strip().lower()
     if status not in ("playing", "paused"):
+        _last_track_id = ""
         return TrackState(), ""
 
     meta = props.get("Metadata", {}) or {}
+    _last_track_id = str(meta.get("mpris:trackid") or "")
     artists = meta.get("xesam:artist") or []
     if isinstance(artists, (list, tuple)):
         artist = ", ".join(str(a) for a in artists if a).strip()
@@ -233,7 +300,15 @@ def fetch_state(last_art_url: str = "") -> tuple[TrackState, str]:
 
 
 def send_command(action: str) -> None:
-    """Run a playerctl playback command (previous, play-pause, next)."""
+    """Run a playback command (previous, play-pause, next) via D-Bus with playerctl fallback."""
+    dbus_methods = {
+        "previous": "Previous",
+        "play-pause": "PlayPause",
+        "next": "Next",
+    }
+    method = dbus_methods.get(action)
+    if method and _dbus_call(method):
+        return
     subprocess.Popen(
         ["playerctl", f"--player={PLAYER}", action],
         stdout=subprocess.DEVNULL,
@@ -243,6 +318,14 @@ def send_command(action: str) -> None:
 
 def seek_to(seconds: float) -> None:
     """Seek Spotify playback to the given position in seconds."""
+    pos_us = int(max(0.0, seconds) * 1_000_000)
+    track_id = _last_track_id
+    if not track_id and HAS_GIO:
+        meta = _dbus_get_prop("Metadata")
+        if isinstance(meta, dict):
+            track_id = str(meta.get("mpris:trackid") or "")
+    if track_id and HAS_GIO and _dbus_call("SetPosition", GLib.Variant("(ox)", (track_id, pos_us))):
+        return
     subprocess.Popen(
         ["playerctl", f"--player={PLAYER}", "position", f"{max(0.0, seconds):.2f}"],
         stdout=subprocess.DEVNULL,
@@ -252,6 +335,13 @@ def seek_to(seconds: float) -> None:
 
 def adjust_volume(delta: float) -> int | None:
     """Adjust Spotify volume by delta and return new percentage."""
+    if HAS_GIO:
+        cur = _dbus_get_prop("Volume")
+        if cur is not None:
+            new_vol = max(0.0, min(1.0, float(cur) + delta))
+            if _dbus_set_prop("Volume", GLib.Variant("d", new_vol)):
+                return max(0, min(100, int(round(new_vol * 100))))
+
     sign = "+" if delta >= 0 else "-"
     step = f"{abs(delta):.2f}{sign}"
     try:
@@ -274,6 +364,10 @@ def adjust_volume(delta: float) -> int | None:
 
 def toggle_shuffle() -> None:
     """Toggle Spotify shuffle mode."""
+    if HAS_GIO:
+        cur = _dbus_get_prop("Shuffle")
+        if cur is not None and _dbus_set_prop("Shuffle", GLib.Variant("b", not bool(cur))):
+            return
     subprocess.Popen(
         ["playerctl", f"--player={PLAYER}", "shuffle", "Toggle"],
         stdout=subprocess.DEVNULL,
@@ -285,6 +379,8 @@ def cycle_loop(current_loop: str) -> None:
     """Cycle Spotify loop mode: None -> Playlist -> Track -> None."""
     order = {"None": "Playlist", "Playlist": "Track", "Track": "None"}
     next_mode = order.get(current_loop, "Playlist")
+    if HAS_GIO and _dbus_set_prop("LoopStatus", GLib.Variant("s", next_mode)):
+        return
     subprocess.Popen(
         ["playerctl", f"--player={PLAYER}", "loop", next_mode],
         stdout=subprocess.DEVNULL,
@@ -324,8 +420,10 @@ def start_follow_listener(on_change) -> None:
 
 
 def open_uri(uri: str) -> None:
-    """Open or play a Spotify URI via playerctl, spotify CLI, or xdg-open."""
+    """Open or play a Spotify URI via D-Bus, playerctl, spotify CLI, or xdg-open."""
     if uri.startswith(("spotify:track:", "spotify:album:", "spotify:playlist:")):
+        if HAS_GIO and _dbus_call("OpenUri", GLib.Variant("(s)", (uri,))):
+            return
         res = subprocess.run(
             ["playerctl", f"--player={PLAYER}", "open", uri],
             stdout=subprocess.DEVNULL,
@@ -436,10 +534,10 @@ def _api_get(url: str, token: str) -> dict:
 
 
 def start_pkce_auth(client_id: str, on_done) -> None:
-    """Run Spotify PKCE OAuth flow in a background thread and invoke on_done(success)."""
+    """Run Spotify PKCE OAuth flow in a background thread and invoke on_done(success, error_msg)."""
     cid = client_id.strip()
     if not cid:
-        on_done(False)
+        on_done(False, "Client ID is empty")
         return
 
     verifier = secrets.token_urlsafe(64)
@@ -480,14 +578,19 @@ def start_pkce_auth(client_id: str, on_done) -> None:
                 return
 
         try:
-            server = http.server.HTTPServer(("127.0.0.1", 8888), CallbackHandler)
+            try:
+                server = http.server.HTTPServer(("127.0.0.1", 8888), CallbackHandler)
+            except OSError:
+                on_done(False, "Port 8888 is in use")
+                return
+
             server.timeout = 90
             subprocess.Popen(["xdg-open", auth_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             server.handle_request()
             server.server_close()
 
             if not result_code:
-                on_done(False)
+                on_done(False, "Timed out or denied")
                 return
 
             body = urllib.parse.urlencode(
@@ -516,9 +619,9 @@ def start_pkce_auth(client_id: str, on_done) -> None:
                     "expires_at": time.time() + tok.get("expires_in", 3600),
                 }
             )
-            on_done(True)
-        except Exception:
-            on_done(False)
+            on_done(True, "")
+        except Exception as exc:
+            on_done(False, str(exc)[:40] or "Auth failed")
 
     threading.Thread(target=_worker, daemon=True).start()
 

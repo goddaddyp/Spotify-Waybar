@@ -16,10 +16,8 @@ if [[ -f "$PID_FILE" ]]; then
   rm -f "$PID_FILE"
 fi
 
-if pkill -f "python3 ${WIDGET_SCRIPT}" 2>/dev/null; then
+if pkill -x "spotify-waybar" 2>/dev/null || pkill -f "python3 ${WIDGET_SCRIPT}" 2>/dev/null; then
   exit 0
 fi
 
 setsid -f python3 "$WIDGET_SCRIPT" </dev/null >/dev/null 2>&1
-sleep 0.2
-pgrep -n -f "python3 ${WIDGET_SCRIPT}" > "$PID_FILE" || true

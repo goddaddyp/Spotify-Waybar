@@ -3,11 +3,23 @@
 
 from __future__ import annotations
 
+import atexit
+import ctypes
 import math
 import os
 import sys
 import threading
 import time
+
+try:
+    import setproctitle
+
+    setproctitle.setproctitle("spotify-waybar")
+except Exception:
+    try:
+        ctypes.CDLL("libc.so.6").prctl(15, b"spotify-waybar", 0, 0, 0)  # PR_SET_NAME = 15
+    except Exception:
+        pass
 
 import gi
 
@@ -35,6 +47,25 @@ CORNER_RADIUS = 16
 EXPAND_ANIM_MS = 240
 DRAWER_ANIM_MS = 280
 CSS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "widget.css")
+PID_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "spotify-waybar.pid")
+
+
+def _write_pid_file() -> None:
+    try:
+        with open(PID_FILE, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+    except OSError:
+        pass
+
+
+def _remove_pid_file() -> None:
+    try:
+        if os.path.isfile(PID_FILE):
+            with open(PID_FILE, "r", encoding="utf-8") as fh:
+                if fh.read().strip() == str(os.getpid()):
+                    os.remove(PID_FILE)
+    except OSError:
+        pass
 
 
 def draw_rounded_top_rect(ctx, width: float, height: float, radius: float) -> None:
@@ -404,6 +435,14 @@ class SpotifyCardWindow(Gtk.Window):
             border-color: rgba({r}, {g}, {b}, 0.80);
             caret-color: rgb({r}, {g}, {b});
         }}
+        .playlist-btn:hover,
+        .search-result-btn:hover {{
+            background-color: rgba({r}, {g}, {b}, 0.22);
+            color: rgb({r}, {g}, {b});
+        }}
+        .connect-btn {{
+            background-color: rgb({r}, {g}, {b});
+        }}
         """.encode("utf-8")
         self._accent_provider.load_from_data(css)
 
@@ -537,9 +576,13 @@ class SpotifyCardWindow(Gtk.Window):
 
     def _get_screen_bounds(self) -> tuple[int, int]:
         display = Gdk.Display.get_default()
-        monitor = display.get_primary_monitor() if display else None
-        if monitor is None and display and display.get_n_monitors() > 0:
-            monitor = display.get_monitor(0)
+        monitor = None
+        if display is not None:
+            monitor = display.get_monitor_at_point(self._pos_x, self._pos_y)
+            if monitor is None:
+                monitor = display.get_primary_monitor()
+            if monitor is None and display.get_n_monitors() > 0:
+                monitor = display.get_monitor(0)
         if monitor is not None:
             geom = monitor.get_geometry()
             return max(400, geom.width), max(300, geom.height)
@@ -727,7 +770,8 @@ class SpotifyCardWindow(Gtk.Window):
             Gdk.cairo_set_source_pixbuf(ctx, self._mini_pixbuf, 0, 0)
             ctx.paint()
         else:
-            ctx.set_source_rgb(0.11, 0.73, 0.33)
+            r, g, b = self._accent_rgb
+            ctx.set_source_rgb(r / 255.0, g / 255.0, b / 255.0)
             ctx.paint()
 
         ctx.restore()
@@ -745,7 +789,12 @@ class SpotifyCardWindow(Gtk.Window):
             Gdk.cairo_set_source_pixbuf(ctx, self._pixbuf, 0, 0)
             ctx.paint()
         else:
-            ctx.set_source_rgb(0.14, 0.17, 0.20)
+            import cairo
+
+            pat = cairo.LinearGradient(0, 0, width, height)
+            pat.add_color_stop_rgb(0.0, 0.13, 0.17, 0.20)
+            pat.add_color_stop_rgb(1.0, 0.08, 0.10, 0.12)
+            ctx.set_source(pat)
             ctx.paint()
 
         ctx.restore()
@@ -781,6 +830,7 @@ class SpotifyCardWindow(Gtk.Window):
     def _clear_search_results(self) -> None:
         for child in self.search_results_box.get_children():
             self.search_results_box.remove(child)
+            child.destroy()
 
     def _on_drawer_key(self, _entry: Gtk.Entry, event: Gdk.EventKey) -> bool:
         if event.keyval == Gdk.KEY_Escape:
@@ -869,6 +919,7 @@ class SpotifyCardWindow(Gtk.Window):
     def _clear_playlist_box(self) -> None:
         for child in self.playlist_box.get_children():
             self.playlist_box.remove(child)
+            child.destroy()
 
     def _populate_playlists(self) -> None:
         self._clear_playlist_box()
@@ -956,12 +1007,12 @@ class SpotifyCardWindow(Gtk.Window):
         btn.set_label("Waiting for browser login…")
         btn.set_sensitive(False)
 
-        def _done(ok: bool) -> None:
+        def _done(ok: bool, err: str) -> None:
             def _ui() -> bool:
                 if ok:
                     self._populate_playlists()
                 else:
-                    btn.set_label("Failed — try again")
+                    btn.set_label(f"{err} — retry" if err else "Failed — try again")
                     btn.set_sensitive(True)
                 return False
 
@@ -997,6 +1048,7 @@ class SpotifyCardWindow(Gtk.Window):
             self._is_playing = False
             self._track_pos_sec = 0.0
             self._track_length_sec = 0.0
+            self._loop_mode = "None"
             self.mini_status.set_from_icon_name(
                 "audio-x-generic-symbolic", Gtk.IconSize.MENU
             )
@@ -1008,6 +1060,11 @@ class SpotifyCardWindow(Gtk.Window):
             self._set_button_icon(
                 self.play_btn, "media-playback-start-symbolic", Gtk.IconSize.LARGE_TOOLBAR
             )
+            self.shuffle_btn.get_style_context().remove_class("ctrl-btn-active")
+            self.shuffle_btn.get_style_context().add_class("ctrl-btn-dim")
+            self.loop_btn.get_style_context().remove_class("ctrl-btn-active")
+            self.loop_btn.get_style_context().add_class("ctrl-btn-dim")
+            self._set_button_icon(self.loop_btn, "media-playlist-repeat-symbolic")
             if not self._seeking:
                 self.seek_scale.set_value(0.0)
             if self._pixbuf is not None or self._loaded_art_url:
@@ -1092,6 +1149,8 @@ class SpotifyCardWindow(Gtk.Window):
 
 
 def main() -> int:
+    _write_pid_file()
+    atexit.register(_remove_pid_file)
     SpotifyCardWindow()
     Gtk.main()
     return 0
